@@ -75,7 +75,11 @@ jobs:
       - name: Stamp the build identity
         run: |
           set -euo pipefail
-          echo "DIPLAY_BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          # This repository took the line over from ding2548-ui/DiPlay, whose last build was 344. Run
+          # numbers start again here, so they are offset: a build number must never go backwards, or
+          # installed copies would not see the new build as an update.
+          DIPLAY_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))
+          echo "DIPLAY_BUILD_NUMBER=${DIPLAY_BUILD_NUMBER}" >> "$GITHUB_ENV"
           # The short sha goes into versionName so a diagnostic report names the exact code on the
           # unit. The run number alone only says when the build ran, not what was in it.
           echo "DIPLAY_BUILD_COMMIT=${GITHUB_SHA::8}" >> "$GITHUB_ENV"
@@ -83,9 +87,9 @@ jobs:
           # are derived from this flag, so a build can never be published into the wrong one.
           if [ "${GITHUB_REF_NAME}" = "psa-beta" ]; then
             echo "DIPLAY_CHANNEL=beta" >> "$GITHUB_ENV"
-            echo "beta versionName will be stamped 0.2.23（${GITHUB_RUN_NUMBER}-${GITHUB_SHA::8}）-beta"
+            echo "beta versionName will be stamped 0.2.23（${DIPLAY_BUILD_NUMBER}-${GITHUB_SHA::8}）-beta"
           else
-            echo "release versionName will be stamped 0.2.23（${GITHUB_RUN_NUMBER}-${GITHUB_SHA::8}）"
+            echo "release versionName will be stamped 0.2.23（${DIPLAY_BUILD_NUMBER}-${GITHUB_SHA::8}）"
           fi
       - name: Platform-signed release APK
         if: env.DIPLAY_RELEASE_ENABLED == 'true'
@@ -141,20 +145,20 @@ jobs:
           # prefix, so a shared namespace would let the release channel and the beta channel hand
           # each other their APKs through releases.atom or /releases/latest.
           if [ "${GITHUB_REF_NAME}" = "psa-beta" ]; then
-            TAG="v0.2.17-beta-${GITHUB_RUN_NUMBER}"
-            TITLE="DiPlay 0.2.23（${GITHUB_RUN_NUMBER}）· PSA beta 测试版"
+            TAG="v0.2.17-beta-${DIPLAY_BUILD_NUMBER}"
+            TITLE="DiPlay 0.2.23（${DIPLAY_BUILD_NUMBER}）· PSA beta 测试版"
           else
             # The release channel tags diplay-<run>: a version-free namespace, so bumping the
             # in-app versionName never touches the OTA channel.
-            TAG="diplay-${GITHUB_RUN_NUMBER}"
-            TITLE="DiPlay 0.2.23（${GITHUB_RUN_NUMBER}）· PSA"
+            TAG="diplay-${DIPLAY_BUILD_NUMBER}"
+            TITLE="DiPlay 0.2.23（${DIPLAY_BUILD_NUMBER}）· PSA"
           fi
           NOTES="$RUNNER_TEMP/release-notes.md"
           {
             if [ -f RELEASE_NOTES.md ]; then
               cat RELEASE_NOTES.md
             else
-              printf 'DiPlay 0.2.23（%s）\n' "$GITHUB_RUN_NUMBER"
+              printf 'DiPlay 0.2.23（%s）\n' "$DIPLAY_BUILD_NUMBER"
             fi
             echo
             echo '---'
@@ -173,9 +177,9 @@ jobs:
           # orphans the in-app updater: an old build keeps finding new releases through the prefix
           # it scans, then switches to the current one once it updates.
           if [ "${GITHUB_REF_NAME}" = "psa-beta" ]; then
-            LEGACY_TAGS=("v0.2.15-beta-${GITHUB_RUN_NUMBER}" "v0.2.12-beta-${GITHUB_RUN_NUMBER}")
+            LEGACY_TAGS=("v0.2.15-beta-${DIPLAY_BUILD_NUMBER}" "v0.2.12-beta-${DIPLAY_BUILD_NUMBER}")
           else
-            LEGACY_TAGS=("v0.2.17-${GITHUB_RUN_NUMBER}" "v0.2.15-${GITHUB_RUN_NUMBER}" "v0.2.12-${GITHUB_RUN_NUMBER}")
+            LEGACY_TAGS=("v0.2.17-${DIPLAY_BUILD_NUMBER}" "v0.2.15-${DIPLAY_BUILD_NUMBER}" "v0.2.12-${DIPLAY_BUILD_NUMBER}")
           fi
           for LEGACY_TAG in "${LEGACY_TAGS[@]}"; do
             gh release create "$LEGACY_TAG" "$APK" \

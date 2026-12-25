@@ -13,7 +13,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object AppUpdater {
-    private const val REPO = "ding2548-ui/DiPlay"
+    private const val REPO = "chinatsu1124/DiPlay"
     private const val PREFS = "diplay"
     private const val SOURCE_KEY = "update_source"
 

@@ -9,7 +9,7 @@ import java.util.HashMap;
 /** API 25-compatible map output. Control only over Binder; pixels stay in a Surface. */
 public abstract class MapSurfaceEndpoint extends Service {
     public static final String ACTION = "com.shihab.diplay.action.MAP_SURFACE";
-    public static final int VERSION = 1, ATTACH = 1, DETACH = 3, ATTACHED = 101, STATE = 102, ERROR = 199;
+    public static final int VERSION = 1, ATTACH = 1, DETACH = 3, TOUCH = 4, PLACE = 5, ATTACHED = 101, STATE = 102, ERROR = 199;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Messenger endpoint = new Messenger(new Handler(Looper.getMainLooper()) {
         @Override public void handleMessage(Message msg) { handle(msg); }
@@ -22,6 +22,12 @@ public abstract class MapSurfaceEndpoint extends Service {
     protected abstract boolean streamActive();
     protected abstract boolean navigating();
     protected abstract double streamAspect();
+    /** 小零桌面的地图位：记下大小、收触摸、补上画面在哪一块。 */
+    protected void desk(int width, int height, String slots) { }
+    protected void deskGone() { }
+    protected void deskTouch(int[] ids, float[] x, float[] y, boolean[] down) { }
+    protected void deskState(Bundle out) { }
+
     /** Optional turn-by-turn fields added to every STATE; absent keys mean no active maneuver. */
     protected void guidance(Bundle out) { }
 
@@ -43,20 +49,34 @@ public abstract class MapSurfaceEndpoint extends Service {
             if (c != null && c.uid == msg.sendingUid) remove(binder);
             return;
         }
+        if (msg.what == TOUCH || msg.what == PLACE) {
+            Client c = clients.get(binder);
+            if (c == null || !c.desk || c.uid != msg.sendingUid) return;
+            Bundle b = msg.getData();
+            if (msg.what == PLACE) { desk(b.getInt("w"), b.getInt("h"), b.getString("slots")); return; }
+            int[] ids = b.getIntArray("id"); float[] x = b.getFloatArray("x"), y = b.getFloatArray("y");
+            boolean[] down = b.getBooleanArray("down");
+            if (ids == null || x == null || y == null || down == null || ids.length > 10 ||
+                x.length != ids.length || y.length != ids.length || down.length != ids.length) return;
+            deskTouch(ids, x, y, down);
+            return;
+        }
         if (msg.what != ATTACH) return;
         Surface surface = null;
         try {
             Bundle data = msg.getData();
             data.setClassLoader(Surface.class.getClassLoader());
             surface = data.getParcelable("surface");
-            String error = !allowed(msg.sendingUid) ? "forbidden" : !sharingAllowed() ? "disabled" :
+            boolean desk = "main".equals(data.getString("screen"));
+            String error = !allowed(msg.sendingUid) ? "forbidden" : !desk && !sharingAllowed() ? "disabled" :
                 data.getInt("version") != VERSION ? "version" : surface == null || !surface.isValid() ? "bad_surface" : null;
             if (error != null) { refuse(msg.replyTo, error); return; }
             remove(binder);
-            if (clients.size() >= 2) { refuse(msg.replyTo, "busy"); return; }
-            final Client c = new Client(msg.replyTo, msg.sendingUid, surface, MapMirrors.XIAOLING_PREFIX + nextId++);
+            if (clients.size() >= 3) { refuse(msg.replyTo, "busy"); return; }
+            final Client c = new Client(msg.replyTo, msg.sendingUid, surface, desk);
             binder.linkToDeath(c.death, 0);
             clients.put(binder, c);
+            if (desk) desk(data.getInt("w"), data.getInt("h"), data.getString("slots"));
             surface = null; // Client now owns the received reference.
             try {
                 mirror(c.key, c.surface);
@@ -69,10 +89,11 @@ public abstract class MapSurfaceEndpoint extends Service {
         } finally { if (surface != null) surface.release(); }
     }
     private final class Client {
-        final Messenger replies; final int uid; final Surface surface; final String key;
+        final boolean desk; final Messenger replies; final int uid; final Surface surface; final String key;
         final IBinder.DeathRecipient death;
-        Client(Messenger r, int u, Surface s, String k) {
-            replies = r; uid = u; surface = s; key = k;
+        Client(Messenger r, int u, Surface s, boolean d) {
+            replies = r; uid = u; surface = s; desk = d;
+            key = (d ? DeskScreen.PREFIX : MapMirrors.XIAOLING_PREFIX) + nextId++;
             death = () -> main.post(() -> remove(r.getBinder()));
         }
     }
@@ -85,6 +106,7 @@ public abstract class MapSurfaceEndpoint extends Service {
         Message m = Message.obtain(null, what); Bundle b = new Bundle();
         b.putInt("version", VERSION); b.putBoolean("active", streamActive());
         b.putBoolean("navigating", navigating());         b.putDouble("aspect", streamAspect());
+        if (c.desk) { try { deskState(b); } catch (RuntimeException ignored) { } }
         try { guidance(b); } catch (RuntimeException ignored) { }
         try { music(b); } catch (RuntimeException ignored) { }
         m.setData(b);
@@ -95,7 +117,7 @@ public abstract class MapSurfaceEndpoint extends Service {
         if (Looper.myLooper() != main.getLooper()) { main.post(this::publishState); return; }
         if (destroyed) return;
         for (Client c : clients.values().toArray(new Client[0])) {
-            if (!sharingAllowed()) { remove(c.replies.getBinder()); refuse(c.replies, "disabled"); }
+            if (!c.desk && !sharingAllowed()) { remove(c.replies.getBinder()); refuse(c.replies, "disabled"); }
             else send(c, STATE);
         }
     }
@@ -107,6 +129,7 @@ public abstract class MapSurfaceEndpoint extends Service {
         if (c == null) return;
         binder.unlinkToDeath(c.death, 0);
         try { mirror(c.key, null); } finally { c.surface.release(); }
+        if (c.desk) { boolean left = false; for (Client o : clients.values()) left |= o.desk; if (!left) deskGone(); }
     }
     @Override public void onDestroy() {
         destroyed = true; main.removeCallbacksAndMessages(null);

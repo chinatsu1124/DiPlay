@@ -19,7 +19,7 @@ class CarPlayViewAreas private constructor(
     initial: Int,
 ) {
     /** What an area is for; SIDE_PANEL is CarPlay beside DiPlay's panel and is only chosen on request. */
-    enum class Kind { FULL_SCREEN, SPLIT_SCREEN, SIDE_PANEL }
+    enum class Kind { FULL_SCREEN, SPLIT_SCREEN, SIDE_PANEL, DESK }
 
     /** A full screen the canvas holds: its size and whether the screen is portrait then. */
     data class Screen(val width: Int, val height: Int, val portrait: Boolean)
@@ -103,6 +103,15 @@ class CarPlayViewAreas private constructor(
         }
     }
 
+    /** 小零桌面地图位（[width]x[height]）用的区域：形状最接近的那块；这次连接没声明过就是 null。 */
+    fun desk(width: Int, height: Int): Int? = areas.indices
+        .filter { slots[it].kind == Kind.DESK && slots[it].portrait == slots[current].portrait &&
+            areas[it].dockEdge == areas[current].dockEdge && closeShape(areas[it], width, height) }
+        .minByOrNull { abs(ln(areas[it].width.toDouble() / areas[it].height / (width.toDouble() / height))) }
+
+    /** 离开桌面后回到的整屏区域。 */
+    fun fullScreen(): Int? = index(Kind.FULL_SCREEN, areas[current].dockEdge)
+
     /** The area in use after moving the dock to [dockEdge], keeping the kind of area and the screen. */
     // 切换 Dock 时保留同一分屏形状。
     fun withDock(dockEdge: Int): Int? = areas.indices.firstOrNull {
@@ -156,9 +165,12 @@ class CarPlayViewAreas private constructor(
             rightHandDrive: Boolean = false,
             // Split windows seen before, declared as well (opt-in display transitions); none by default.
             splitWindowHistory: (portrait: Boolean) -> List<Pair<Float, Float>> = { emptyList() },
+            // 小零桌面的地图位，只取形状。
+            deskSlots: List<Pair<Int, Int>> = emptyList(),
         ): CarPlayViewAreas? {
             val splits = screens.associateWith { splitWindow(it.portrait) }
             if (screens.size == 1 && dock.edge == null && splits.values.all { it == null } && screens.all { splitWindowHistory(it.portrait).isEmpty() } && !sidePanel &&
+                deskSlots.isEmpty() &&
                 screens[0].width == canvasWidth && screens[0].height == canvasHeight) return null
             val edges = dock.edge?.let { listOf(AirPlayInfoPlist.DOCK_EDGE_DRIVER_SIDE, AirPlayInfoPlist.DOCK_EDGE_BOTTOM) }
                 ?: listOf(null)
@@ -192,6 +204,17 @@ class CarPlayViewAreas private constructor(
                 for (edge in edges) {
                     areas += AirPlayViewArea(width, height, originX = originX, dockEdge = edge)
                     slots += Slot(Kind.SIDE_PANEL, screen.portrait, sixths)
+                }
+            }
+            for (screen in screens) if (!screen.portrait) for ((slotWidth, slotHeight) in deskSlots) {
+                // 在画布左上角取一块和地图位同形状、尽量大的区域。
+                val ratio = slotWidth.toDouble() / slotHeight
+                val width = minOf(screen.width, (screen.height * ratio).toInt()) and 1.inv()
+                val height = minOf(screen.height, (width / ratio).toInt()) and 1.inv()
+                if (width < 2 || height < 2) continue
+                for (edge in edges) {
+                    areas += AirPlayViewArea(width, height, dockEdge = edge)
+                    slots += Slot(Kind.DESK, screen.portrait)
                 }
             }
             val initial = areas.indices.firstOrNull {

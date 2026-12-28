@@ -541,11 +541,43 @@ open class CarPlayHostActivity : ComponentActivity() {
     // PSA line: the centre card and Xiaoling mirrors follow the cluster-screen profile source
     // (110 main / 111 navigation); every other mirror keeps the dashboard stream (111).
     private fun mirrorTypeFor(key: String): Int? =
-        if (key == MapMirrors.CARD || MapMirrors.isSourceMirror(key))
+        if (DeskScreen.isDesk(key)) SCREEN_TYPE_MAIN else if (key == MapMirrors.CARD || MapMirrors.isSourceMirror(key))
             ClusterScreenProfile.source(this).streamType else SCREEN_TYPE_ALT
     private val mirrorSink: (String, Surface?) -> Unit = { key, surface ->
         val type = mirrorTypeFor(key)
-        if (type != null) sink?.setMirrorSurface(type, key, if (playerMode()) null else surface)
+        if (type != null) sink?.setMirrorSurface(type, key, if (playerMode() && !DeskScreen.isDesk(key)) null else surface)
+    }
+    /** 小零桌面的地图位，见 [DeskScreen]。 */
+    private val deskHost = object : DeskScreen.Host {
+        override val streaming: Boolean get() = !shuttingDown.get() && SCREEN_TYPE_MAIN in activeScreenStreamTypes
+        override fun picture(): DeskScreen.Picture? {
+            val display = sessionDisplay ?: return null
+            val areas = display.viewAreas
+            val area = areas?.let { it.layoutArea(it.current) }
+                ?: return DeskScreen.Picture(display.width, display.height, 0, 0, display.width, display.height, false)
+            return DeskScreen.Picture(display.width, display.height, area.originX, area.originY, area.width, area.height,
+                areas.kindOf(areas.current) == CarPlayViewAreas.Kind.DESK)
+        }
+        override fun touch(contacts: List<com.shilapi.xcertplay.airplay.AirPlayContact>): Boolean =
+            controller?.sendTouch(contacts) ?: false
+        override fun place() = placeForDesk()
+    }
+
+    /** DiPlay 不在前、桌面在看时，让 iPhone 按地图位排版；DiPlay 回到前台就换回整屏。 */
+    private fun placeForDesk() {
+        val areas = sessionDisplay?.viewAreas ?: return
+        val slot = DeskScreen.slot
+        val target = when {
+            isActivityStarted -> if (areas.kindOf(areas.current) == CarPlayViewAreas.Kind.DESK) areas.fullScreen() else null
+            slot != null && SCREEN_TYPE_MAIN in activeScreenStreamTypes -> areas.desk(slot.first, slot.second)
+            else -> null
+        } ?: return
+        if (target == areas.current) return
+        val sent = controller?.showViewArea(target) == true
+        if (sent) areas.use(target)
+        if (isActivityStarted) videoView?.let { updateVideoLayout(it.width, it.height) }
+        appendLog("Desk: slot=$slot view area $target sent=$sent")
+        DeskScreen.changed?.invoke()
     }
     private val mirrorsChanged: () -> Unit = {
         updateClusterMapShown()
@@ -1084,6 +1116,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
         MapMirrors.sink = mirrorSink
         MapMirrors.onChanged = mirrorsChanged
+        DeskScreen.host = deskHost
         ClusterScreenProfile.addOnChangedListener(clusterProfileChanged)
         cardMirrorSource = ClusterScreenProfile.source(this)
         observeClusterPlayerSettings()
@@ -1426,6 +1459,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         mainHandler.removeCallbacks(pollConfiguration)
         mainHandler.post(pollConfiguration)
         CenterMapOverlay.onDiPlayScreenShown()
+        placeForDesk()
         LauncherBubble.attach(this)
         LauncherBubble.onAppScreenShown()
         // Opt-in (#1450): with car Bluetooth audio, coming back while the iPhone plays brings the car's player back.
@@ -2211,6 +2245,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         logThemeState(ThemeModeDiagnostics.Source.STOP, resources.configuration)
         mainHandler.removeCallbacks(pollConfiguration)
         super.onStop()
+        placeForDesk()
         // Off screen there are no system bars to hide, so a launch waiting for focus can go now.
         onClusterLaunchTick()
         if (!isFinishing && !isChangingConfigurations) {
@@ -2359,6 +2394,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         ShowmapOverlay.touchBridge = null
         ShowmapOverlay.onDiagnostic = null
         com.shilapi.xcertplay.cluster.CropPreviewBridge.attach = null
+        if (DeskScreen.host === deskHost) DeskScreen.host = null
         if (MapMirrors.sink === mirrorSink) {
             MapMirrors.sink = null
             MapMirrors.setStreamActive(false)
@@ -5648,12 +5684,14 @@ open class CarPlayHostActivity : ComponentActivity() {
             display.copy(widthPixels = square, heightPixels = square, widthPhysicalMm = squareMm,
                 heightPhysicalMm = squareMm, viewArea = null, safeArea = null)
         }
+        val deskSlots = if (inSplitScreen) emptyList() else DeskScreen.slots(this)
         val viewAreas = if (square == null) {
             CarPlayViewAreas.build(display.widthPixels, display.heightPixels, listOf(
                 CarPlayViewAreas.Screen(display.widthPixels, display.heightPixels, portrait = display.heightPixels > display.widthPixels),
             ), dock, splitWindow, startPortrait = display.heightPixels > display.widthPixels,
                 sidePanel = SidePanelSettings.enabled(this), rightHandDrive = rightHandDrive,
-                splitWindowHistory = splitHistory)
+                splitWindowHistory = splitHistory,
+                deskSlots = deskSlots)
         } else {
             val (landscape, portrait) = CarPlayRotation.turningAreas(square, size.width, size.height,
                 screen.widthPixels, screen.heightPixels)
@@ -5661,7 +5699,8 @@ open class CarPlayHostActivity : ComponentActivity() {
                 CarPlayViewAreas.Screen(landscape.first, landscape.second, portrait = false),
                 CarPlayViewAreas.Screen(portrait.first, portrait.second, portrait = true),
             ), dock, splitWindow, startPortrait = size.height > size.width, sidePanel = SidePanelSettings.enabled(this),
-                rightHandDrive = rightHandDrive, splitWindowHistory = splitHistory)
+                rightHandDrive = rightHandDrive, splitWindowHistory = splitHistory,
+                deskSlots = deskSlots)
         }
         pendingViewAreas = viewAreas
         val declared = if (viewAreas == null) canvas else canvas.copy(viewAreas = viewAreas.areas, initialViewArea = viewAreas.current)
@@ -7711,6 +7750,8 @@ open class CarPlayHostActivity : ComponentActivity() {
                 }
                 // No main stream, nothing to mirror: take the showmap window down.
                 if (!active) ShowmapOverlay.hide()
+                placeForDesk()
+                DeskScreen.changed?.invoke()
             }
             updateDebugOverlays()
         }

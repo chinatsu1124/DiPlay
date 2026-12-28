@@ -73,7 +73,7 @@ internal object MapMirrors {
         onChanged?.invoke()
     }
 
-    val any: Boolean get() = surfaces.isNotEmpty()
+    val any: Boolean get() = surfaces.keys.any { !DeskScreen.isDesk(it) }
 
     /** The live surface registered under [key], if any (mirror re-registration on profile changes). */
     fun surfaceFor(key: String): Surface? = surfaces[key]

@@ -2,6 +2,7 @@ package com.shilapi.xcertplay
 
 import android.os.Bundle
 import android.view.Surface
+import com.shilapi.xcertplay.airplay.AirPlayContact
 import com.shilapi.xcertplay.glance.CarPlayGlance
 
 /** Surface bridge for non-Android clusters; retains the existing explicit sharing consent. */
@@ -10,11 +11,38 @@ class MapSurfaceService : MapSurfaceEndpoint() {
     private var stopMusic: (() -> Unit)? = null
     private var lastMusic: ClusterMusicState.Snapshot? = null
     private val changed: (Boolean) -> Unit = { publishState() }
+    private val deskChanged: () -> Unit = { publishState() }
     override fun onCreate() {
         super.onCreate()
         stopObserving = AirPlayPersistence.observeLauncherMapSharing(this) { publishState() }
         stopMusic = ClusterMusicState.observe { lastMusic = it; publishState() }
         MapMirrors.addStreamListener(changed)
+        DeskScreen.changed = deskChanged
+    }
+    override fun desk(width: Int, height: Int, slots: String?) {
+        if (width < 100 || height < 100) return
+        DeskScreen.saveSlots(this, slots)
+        DeskScreen.slot = width to height
+        DeskScreen.host?.place()
+    }
+    override fun deskGone() { DeskScreen.slot = null }
+    override fun deskTouch(ids: IntArray, x: FloatArray, y: FloatArray, down: BooleanArray) {
+        DeskScreen.host?.touch(ids.indices.map {
+            AirPlayContact(ids[it], x[it].toDouble().coerceIn(0.0, 1.0), y[it].toDouble().coerceIn(0.0, 1.0), down[it])
+        })
+    }
+    /** active 换成主画面自己的；cw/ch 是画布，ax/ay/aw/ah 是画面所在的那一块。 */
+    override fun deskState(out: Bundle) {
+        val host = DeskScreen.host
+        val picture = host?.picture()
+        out.putBoolean("active", host?.streaming == true && picture != null)
+        out.putBoolean("running", host != null)
+        if (picture == null) return
+        out.putDouble("aspect", picture.canvasWidth.toDouble() / picture.canvasHeight)
+        out.putInt("cw", picture.canvasWidth); out.putInt("ch", picture.canvasHeight)
+        out.putInt("ax", picture.x); out.putInt("ay", picture.y)
+        out.putInt("aw", picture.width); out.putInt("ah", picture.height)
+        out.putBoolean("fitted", picture.fitted)
     }
     override fun sharingAllowed() = AirPlayPersistence.loadLauncherMapSharing(this)
     override fun mirror(key: String, surface: Surface?) = MapMirrors.set(key, surface)
@@ -64,6 +92,7 @@ class MapSurfaceService : MapSurfaceEndpoint() {
         stopObserving?.invoke()
         stopMusic?.invoke()
         MapMirrors.removeStreamListener(changed)
+        if (DeskScreen.changed === deskChanged) DeskScreen.changed = null
         super.onDestroy()
     }
 }

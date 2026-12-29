@@ -39,6 +39,22 @@ class DeskScreenTest {
         assertEquals(areas.fullScreen(), areas.indexFor(1024, 536, splitScreen = false))
     }
 
+    @Test fun firstConnectionAlreadyKnowsTheSlotWhenTheDeskIsHome() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val packages = shadowOf(context.packageManager)
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        assertTrue("别的桌面不多声明", DeskScreen.slots(context).isEmpty())
+        packages.addResolveInfoForIntent(home, android.content.pm.ResolveInfo().apply {
+            activityInfo = android.content.pm.ActivityInfo().apply {
+                packageName = "com.iflytek.cutefly.speechclient"; name = "local.t03.xiaoling.DeskActivity"
+            }
+        })
+        assertEquals(listOf(700 to 526, 924 to 526), DeskScreen.slots(context))
+        // 桌面报过真实大小后用真实的。
+        DeskScreen.saveSlots(context, "743x640,967x640")
+        assertEquals(listOf(743 to 640, 967 to 640), DeskScreen.slots(context))
+    }
+
     @Test fun xiaolingGetsTheMainScreenAndSendsTouches() {
         val controller = Robolectric.buildService(MapSurfaceService::class.java).create()
         val service = controller.get()

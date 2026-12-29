@@ -1,6 +1,8 @@
 package com.shilapi.xcertplay
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import com.shilapi.xcertplay.airplay.AirPlayContact
 
 /**
@@ -42,8 +44,18 @@ internal object DeskScreen {
         if (parts.size == 2 && parts.all { it in 100..8000 }) parts[0] to parts[1] else null
     }.distinct().take(2)
 
+    /** 桌面还没报过大小时先用这两档（1024×600 屏），第一次连接就能按地图位排版；只在主页是小零桌面的车上用。 */
+    private val USUAL = listOf(700 to 526, 924 to 526)
+    private const val DESK_ACTIVITY = "local.t03.xiaoling.DeskActivity"
+
     fun slots(context: Context): List<Pair<Int, Int>> =
         parse(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SLOTS, null))
+            .ifEmpty { if (deskIsHome(context)) USUAL else emptyList() }
+
+    private fun deskIsHome(context: Context): Boolean {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return context.packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.name == DESK_ACTIVITY
+    }
 
     fun saveSlots(context: Context, text: String?) {
         val slots = parse(text)
